@@ -2,6 +2,8 @@ name: noro-phylo-nf
 channels:
   - conda-forge
   - bioconda
-  - defaults
+  - nodefaults
 dependencies:
   - augur=25.1.0
+  - mafft=7.526
+  - iqtree=2.3.6

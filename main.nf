@@ -1,96 +1,112 @@
 #!/usr/bin/env nextflow
 
 /*
-== V0.1  ==
-*/
-
-import java.time.LocalDateTime
+ *   noro-phylo-nf
+ *   -------------
+ *   Align norovirus sequences to the GI reference, build and refine a tree with
+ *   Augur, and export it with genotype and P-type annotations for Auspice.
+ */
 
 nextflow.enable.dsl = 2
 
-include { concat_sequences ; align } from './modules/align.nf'
-include { tree  				   } from './modules/tree.nf'
-include { refine  				   } from './modules/refine.nf'
-include { ancestral  		       } from './modules/ancestral.nf'
-include { translate  		       } from './modules/translate.nf'
-include { export  		       } from './modules/export.nf'
+include { concat_sequences }    from './modules/align.nf'
+include { align }               from './modules/align.nf'
+include { make_metadata }       from './modules/metadata.nf'
+include { tree }                from './modules/tree.nf'
+include { refine }              from './modules/refine.nf'
+include { ancestral }           from './modules/ancestral.nf'
+include { translate }           from './modules/translate.nf'
+include { export }              from './modules/export.nf'
+include { pipeline_provenance } from './modules/provenance.nf'
+include { collect_provenance }  from './modules/provenance.nf'
 
-println "${LocalDateTime.now()}"
-
-// prints to the screen and to the log
-log.info """Norovirus Phylogenetics Pipeline
-===================================
-projectDir        : ${projectDir}
-launchDir         : ${launchDir}
-fastaInputDir     : ${params.fasta_input}
-outdir            : ${params.outdir}
-reference         : ${params.reference}
-git repo          : $workflow.repository
-git version       : $workflow.revision [$workflow.commitId]
-user              : $workflow.userName
+log.info """
+  Norovirus Phylogenetics Pipeline
+  ===================================
+  projectDir        : ${projectDir}
+  launchDir         : ${launchDir}
+  fasta_dir         : ${params.fasta_dir}
+  sequences         : ${params.sequences}
+  metadata          : ${params.metadata}
+  reference         : ${params.reference}
+  outdir            : ${params.outdir}
+  pipeline run name : ${workflow.runName}
+  pipeline version  : ${workflow.manifest.version}
+  run_name          : ${params.run_name}
+  user              : ${workflow.userName}
+  Git repository    : ${workflow.repository}
+  git commit id     : ${workflow.commitId}
+  branch            : ${workflow.revision}
 """.stripIndent()
 
 
 workflow {
-    ch_start_time = Channel.of(LocalDateTime.now())
-    ch_pipeline_name = Channel.of(workflow.manifest.name)
-    ch_pipeline_version = Channel.of(workflow.manifest.version)
-    
-    ch_reference = Channel.fromPath(params.reference)
 
-    ch_metadata = params.metadata == 'NO_FILE' ? Channel.fromPath('NO_FILE') : Channel.fromPath(params.metadata)
-
-
-    ch_config = Channel.fromPath([params.config_auspice, params.config_colors, params.config_lat_long]).collect()
-
-    // Catch invalid reference input combinations 
-    reference_gb_format = (params.ref =~ /.+\.[Gg]b$/)
-
-    if (!reference_gb_format && params.reference_annotation == 'NO_FILE' ){                         // Cannot have an empty --ref_anno parameter if reference is in non-GenBank format
-        error "ERROR: Parameter --reference_annotation (.gff3 or .gb format) must be specified if non-GenBank reference is provided under --reference."
+    if ((params.fasta_dir == 'NO_FILE') == (params.sequences == 'NO_FILE')) {
+        error "ERROR: Give exactly one of '--fasta_dir' or '--sequences'."
     }
-    if (params.reference_annotation != 'NO_FILE' && !(params.reference_annotation =~ /.+\.gff.?|.+\.[Gg]b/ ) ){    
-        error "ERROR: Parameter --reference_annotation must be in either .gff or .gb (GenBank) format."
+    if (!(params.reference_annotation =~ /.+\.(gff3?|gb|gbk)$/)) {
+        error "ERROR: '--reference_annotation' must be a GFF or GenBank file."
     }
-    
-    // Load the ref_anno_ch channel appropriately 
-    if (reference_gb_format){                                                         // Copy the ref_ch channel if in GenBank format (ref_ch can be reused as ref_anno_ch)
-        ch_reference_annotation = ch_reference
-    }else{                                                                      // Load new channel from scratch if different reference annotation format specified
-        ch_reference_annotation = Channel.fromPath(params.reference_annotation, checkIfExists:true)
+    if (params.fetch_dates && params.metadata == 'NO_FILE' && !System.getenv('NCBI_EMAIL')) {
+        error "ERROR: '--fetch_dates' needs the NCBI_EMAIL environment variable set to your email address."
     }
 
+    ch_workflow_metadata = Channel.value([
+        workflow.sessionId,
+        workflow.runName,
+        workflow.manifest.name,
+        workflow.manifest.version,
+        workflow.start,
+    ])
 
-    main:  
+    ch_pipeline_provenance = pipeline_provenance(ch_workflow_metadata)
 
-        if (params.fasta_dir) {
-            ch_fasta_files = Channel.fromPath(params.fasta_search_paths)
-            ch_multifasta = concat_sequences(ch_fasta_files.collect())
-        }else {
-            ch_multifasta = Channel.fromPath(params.sequences)
-        }
+    ch_reference = Channel.fromPath(params.reference, checkIfExists: true).first()
+    ch_reference_annotation = Channel.fromPath(params.reference_annotation, checkIfExists: true).first()
+    ch_auspice_config = Channel.fromPath(params.auspice_config, checkIfExists: true).first()
 
+    main:
 
-        align(ch_multifasta, ch_reference)
-        
-        tree(align.out)
+    if (params.fasta_dir != 'NO_FILE') {
+        ch_fasta_files = Channel.fromPath(params.fasta_search_paths)
+            .ifEmpty{ error "ERROR: No FASTA files found under '${params.fasta_dir}'." }
+        ch_multifasta = concat_sequences(ch_fasta_files.collect())
+    } else {
+        ch_multifasta = Channel.fromPath(params.sequences, checkIfExists: true)
+    }
 
-        refine(tree.out, align.out, ch_metadata)
+    if (params.metadata != 'NO_FILE') {
+        ch_metadata = Channel.fromPath(params.metadata, checkIfExists: true).first()
+        ch_metadata_provenance = Channel.empty()
+    } else {
+        make_metadata(ch_multifasta, ch_reference)
+        ch_metadata = make_metadata.out.metadata
+        ch_metadata_provenance = make_metadata.out.provenance
+    }
 
-        ancestral(refine.out.tree, align.out)
+    align(ch_multifasta, ch_reference)
+    tree(align.out.alignment)
+    refine(tree.out.tree, align.out.alignment, ch_metadata)
+    ancestral(refine.out.tree, align.out.alignment)
+    translate(refine.out.tree, ch_reference_annotation, ancestral.out.node_data)
 
-        translate(refine.out.tree, ch_reference_annotation, ancestral.out.node_data)
+    ch_node_data = refine.out.node_data
+        .mix(ancestral.out.node_data)
+        .mix(translate.out.node_data)
+        .collect()
 
-        ch_node_data = Channel.empty()
-        ch_node_data = ch_node_data.mix(refine.out.node_data)
-        ch_node_data = ch_node_data.mix(ancestral.out.node_data)
-        ch_node_data = ch_node_data.mix(translate.out.node_data)
-        ch_node_data = ch_node_data.collect()
+    export(refine.out.tree, ch_metadata, ch_node_data, ch_auspice_config)
 
-        export(
-            refine.out.tree, 
-            ch_metadata, 
-            ch_node_data,
-            ch_config
-        )
+    ch_provenance = ch_pipeline_provenance
+        .mix(ch_metadata_provenance)
+        .mix(align.out.provenance)
+        .mix(tree.out.provenance)
+        .mix(refine.out.provenance)
+        .mix(ancestral.out.provenance)
+        .mix(translate.out.provenance)
+        .mix(export.out.provenance)
+        .collect()
+
+    collect_provenance(ch_provenance)
 }

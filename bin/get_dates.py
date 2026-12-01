@@ -8,6 +8,9 @@ from datetime import datetime as dt
 import argparse
 import re
 
+Entrez.email = os.environ.get('NCBI_EMAIL')
+Entrez.api_key = os.environ.get('NCBI_API_KEY')
+
 #%%
 def init_parser():
 	parser = argparse.ArgumentParser()
@@ -34,11 +37,11 @@ def parse_dates(accno_list):
 
 	collection_dates = {}
 
-	expr_accno = re.compile('ACCESSION\s+([^\s]+)')
+	expr_accno = re.compile(r'ACCESSION\s+([^\s]+)')
 	expr_date = re.compile('=\"(.+)\"')
 
 	# if collection dates are not present, use the oldest submitted journal date as closest estimate
-	expr_date_backup = re.compile("Submitted \((.+)\)")
+	expr_date_backup = re.compile(r"Submitted \((.+)\)")
 
 	accno = ''
 	backup_date = ''
@@ -52,7 +55,6 @@ def parse_dates(accno_list):
 				collection_dates[accno] = backup_date
 
 			# start of the next gb file 
-			print(line)
 			accno = expr_accno.search(line).group(1)
 			collection_dates[accno] = ''
 			backup_date = ''
@@ -80,9 +82,9 @@ def parse_dates(accno_list):
 	# written this way with extendability in mind
 	# (expression, parse_format, output_format)
 	expr_dates = [
-		(re.compile('\d{2}-[A-z]+-\d{4}'), '%d-%b-%Y', '%Y-%m-%d'),
-		(re.compile('^[A-z]+-\d{4}'), '%b-%Y', '%Y-%m'),
-		(re.compile('^\d{4}$'), '%Y', '%Y'),
+		(re.compile(r'\d{2}-[A-z]+-\d{4}'), '%d-%b-%Y', '%Y-%m-%d'),
+		(re.compile(r'^[A-z]+-\d{4}'), '%b-%Y', '%Y-%m'),
+		(re.compile(r'^\d{4}$'), '%Y', '%Y'),
 	]
 
 	for accno, date in collection_dates.items():
@@ -112,8 +114,8 @@ def main():
 	header_list = pd.Series([x.id for x in seqs])
 
 	# split up the target sequences and the reference sequences
-	targets = header_list.str.contains("\|sample")
-	background = header_list.str.contains("\|background")
+	targets = header_list.str.contains(r"\|sample")
+	background = header_list.str.contains(r"\|background")
 
 	# create a dictionary of full_header : accession number
 	ref_headers = header_list.loc[(~targets)&(~background)]

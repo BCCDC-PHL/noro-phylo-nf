@@ -1,82 +1,114 @@
-# Norovirus Phylogenetics Pipeline
+# noro-phylo-nf
 
 ![Pipeline Logo](./images/noro-phylo-nf-logo.png)
 
-This is a bioinformatics pipeline for building interactive norovirus phylogenetics trees that can be visualized using the Augur / Nextstrain / Auspice workflow. 
+A Nextflow pipeline that builds an annotated norovirus phylogeny with the [Augur](https://docs.nextstrain.org/projects/augur/) toolkit and exports it for viewing in [Auspice](https://auspice.us). It is the companion to [noro-typing-nf](https://github.com/BCCDC-PHL/noro-typing-nf): give it the consensus sequences that pipeline produces, together with typed reference genomes, and it returns a tree coloured by genotype and P-type.
 
-
-# Norovirus Phylogenetics Pipeline
-
-This Nextflow pipeline implements a series of bioinformatics analyses for Norovirus phylogenetics using the Augur toolkit.
-
-## Analyses Performed
-
-The pipeline performs the following analyses:
-1. Sequence concatenation / filtering 
-2. Sequence alignment
-3. Phylogenetic tree construction
-4. Tree refinement
-5. Ancestral state reconstruction
-6. Sequence translation
-7. Data export for visualization
-
-## Pipeline Workflow
+## Steps
 
 ```mermaid
 graph TD
-    A[Input Sequences] --> C[align]
-    C --> D[tree]
-    D --> E[refine]
-    E --> F[ancestral]
-    F --> G[translate]
-    E & F & G --> H[export]
-    I[Reference] --> C
-    J[Metadata] --> E
-    K[Reference Annotation] --> G
-    L[Config Files] --> H
+    A[FASTA directory or multi-FASTA] --> B[concatenate]
+    B --> C[augur align, MAFFT]
+    A2[GI reference] --> C
+    B --> M[metadata from headers, optional GenBank dates]
+    C --> D[augur tree, IQ-TREE]
+    D --> E[augur refine]
+    M --> E
+    E --> F[augur ancestral]
+    F --> G[augur translate]
+    K[GI reference annotation] --> G
+    E & F & G --> H[augur export v2]
+    M --> H
 ```
 
-## Usage
+Sequences are aligned to the GI.1 Norwalk reference (NC_001959.2), which is added to the alignment and used as the default root. The tree is built with IQ-TREE, refined, given reconstructed ancestral sequences and amino acid changes, and exported as one Auspice JSON file.
 
-To run the pipeline, use the following command:
+## Quick start
 
 ```bash
-nextflow run BCCDC-PHL/noro-phylo-nf -r 0.1.0 --sequences /path/to/multi.fasta --outdir /path/to/output --reference /path/to/reference.fasta --run_name test1
+nextflow run BCCDC-PHL/noro-phylo-nf -r v0.2.0 \
+    -profile conda \
+    --fasta_dir /path/to/consensus_and_references \
+    --outdir results
 ```
 
-### Parameters:
+Drag `results/auspice/<run_name>.json` onto [auspice.us](https://auspice.us) to view the tree.
 
-- `--sequences` for a single multi-FASTA file
-- `--outdir`: Output directory
-- `--reference`: Path to the reference genome file
-- `--metadata`: Path to metadata file (optional)
-- `--reference_annotation`: Path to reference annotation file (required if reference is not in GenBank format)
-- `--config_auspice`: Path to Auspice config file
-- `--config_colors`: Path to colors config file
-- `--config_lat_long`: Path to latitude/longitude config file
+The pipeline is tested with Nextflow 24.10.
 
-## Output Files
+## Inputs
 
-| File Name | Description |
-|-----------|-------------|
-| `aligned.fasta` | Multiple sequence alignment |
-| `tree.nwk` | Phylogenetic tree in Newick format |
-| `tree.refined.nwk` | Refined phylogenetic tree |
-| `branch_lengths.json` | Branch length information |
-| `traits.json` | Reconstructed trait data |
-| `nt_muts.json` | Nucleotide mutations |
-| `aa_muts.json` | Amino acid mutations |
-| `auspice.json` | JSON file for visualization in Auspice |
+Give exactly one of:
 
-## Dependencies
+- `--fasta_dir`: a directory searched recursively for `*.fa`, `*.fasta` and `*.fna` files, which are concatenated. The directory name is the run name.
+- `--sequences`: one multi-FASTA file. Its name, without the extension, is the run name.
 
-This pipeline requires:
-- Nextflow
-- Augur toolkit
-- Other bioinformatics tools (as specified in the Nextflow config)
+Set `--run_name` to override either.
 
+### Metadata
 
-## Contact
+Without `--metadata`, the pipeline builds a metadata table from the FASTA headers. Headers are read as `accession|type|...`, the format used by noro-typing-nf and its databases:
 
-- John Palmer
-- john.palmer@bccdc.ca
+```
+>M87661|GI.1|Norwalk_Virus                      reference, genotype GI.1
+>MK073894|GII.P16|Hu/US/2016                    reference, P-type GII.P16
+>S01|GII.4-GII.P16|KY-MK|composite              sample, GII.4 and GII.P16
+>S02|GII.17-GII.P17|AB123|global                sample, from the global workflow
+```
+
+The type field may hold a genotype, a P-type, or both joined by `-` or `_`. Sequences whose header ends in `|composite`, or in `|global` with four fields, are noro-typing-nf consensus sequences and are marked as samples; everything else is marked as a reference. The table has columns `strain`, `accession`, `genotype`, `ptype`, `sequence_type` and `date`.
+
+To supply your own table, pass `--metadata` with a tab-separated file whose `strain` column matches the FASTA headers. Any column named in `assets/auspice_config.json` becomes a colouring in Auspice.
+
+### Dates and time trees
+
+`--time_tree` fits a time-scaled tree with TreeTime, which needs a date for every sequence. Either give dates in `--metadata`, or set `--fetch_dates`. With `--fetch_dates`, collection dates for reference sequences are looked up in GenBank by accession; when a record has no collection date, the earliest submission date on the record is used instead. Samples are given the date of the run, so pass real sample dates in `--metadata` if they matter. `--fetch_dates` needs your email address in the `NCBI_EMAIL` environment variable and uses `NCBI_API_KEY` if it is set.
+
+## Parameters
+
+| Parameter | Default | Description |
+|---|---|---|
+| `--fasta_dir` | | Directory of FASTA files |
+| `--sequences` | | One multi-FASTA file, instead of `--fasta_dir` |
+| `--outdir` | `results` | Output directory |
+| `--run_name` | input name | Name of the Auspice JSON and run-level files |
+| `--metadata` | built from headers | Tab-separated metadata with a `strain` column |
+| `--fetch_dates` | `false` | Look up reference collection dates in GenBank |
+| `--reference` | `assets/norovirus_g1_reference.fasta` | Alignment reference |
+| `--reference_annotation` | `assets/norovirus_g1_reference.gff3` | GFF or GenBank annotation for amino acid translation |
+| `--auspice_config` | `assets/auspice_config.json` | Auspice colourings, filters and panels |
+| `--tree_method` | `iqtree` | `augur tree` method: `iqtree`, `fasttree` or `raxml` |
+| `--time_tree` | `false` | Fit a time-scaled tree |
+| `--divergence_units` | `mutations-per-site` | Branch length units, or `mutations` |
+| `--root_name` | `NC_001959.2` | Sequence to root on; empty keeps the root `augur tree` chose |
+| `--cache` | | Conda environment cache directory |
+
+## Outputs
+
+```
+results/
+├── auspice/<run_name>.json             tree and annotations for Auspice
+├── align/
+│   ├── concatenated.fasta              --fasta_dir only
+│   └── alignment.fasta
+├── metadata/metadata.tsv               when built from headers
+├── tree/
+│   ├── tree_base.nwk
+│   ├── tree_refine.nwk
+│   └── node_data_refine.json
+├── ancestral/node_data_ancestral.json
+├── translate/node_data_translate.json
+├── <run_name>_provenance.yml
+└── <run_name>_noro-phylo-nf_nextflow_{report,timeline}.html, ..._trace.txt
+```
+
+`<run_name>_provenance.yml` records the pipeline version, the Nextflow session, and the versions of Augur, MAFFT and IQ-TREE with the settings used at each step.
+
+## Citation
+
+Manuscript in preparation. Until then, cite this repository.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
